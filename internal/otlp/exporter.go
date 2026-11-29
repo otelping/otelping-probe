@@ -143,6 +143,9 @@ func (e *Exporter) BuildPayload(results []checker.Result) ([]byte, error) {
 		if r.TraceID != "" {
 			attrs = append(attrs, strAttr("trace.id", r.TraceID))
 		}
+		if r.SpanID != "" {
+			attrs = append(attrs, strAttr("span.id", r.SpanID))
+		}
 		if r.ErrorMessage != "" {
 			attrs = append(attrs, strAttr("error.message", r.ErrorMessage))
 		}
@@ -160,6 +163,9 @@ func (e *Exporter) BuildPayload(results []checker.Result) ([]byte, error) {
 		}
 		if r.DNSMS > 0 {
 			metrics = append(metrics, gaugeDouble("net.dns.duration", "ms", tsNano, r.DNSMS))
+		}
+		if r.TCPMS > 0 {
+			metrics = append(metrics, gaugeDouble("net.tcp.duration", "ms", tsNano, r.TCPMS))
 		}
 		if r.TLSMS > 0 {
 			metrics = append(metrics, gaugeDouble("net.tls.duration", "ms", tsNano, r.TLSMS))

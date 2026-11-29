@@ -6,6 +6,8 @@ endpoint: "https://app.otelping.eu"
 api_key: "${OTELPING_API_KEY}"
 region: "eu-corp-vlan-01"
 interval: "10s"
+# Optional: inject W3C traceparent header into internal HTTP targets when forwarding traces to Tempo/Jaeger:
+# inject_traceparent: true
 
 checks:
   - name: "Internal Payments API"

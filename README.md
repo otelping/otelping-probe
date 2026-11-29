@@ -67,7 +67,7 @@ checks:
 
 ## Exported OpenTelemetry Metrics (`OTLP/HTTP`)
 
-Each check emits a `ResourceMetrics` entry (`service.name`, `service.group`, `probe.region`, `check.kind`, `url.full`, `trace.id`) containing:
+Each check emits a `ResourceMetrics` entry (`service.name`, `service.group`, `probe.region`, `check.kind`, `url.full`, `trace.id`, `span.id`) containing:
 
 | Metric | Type | Unit | Description |
 | :--- | :--- | :--- | :--- |
@@ -75,9 +75,12 @@ Each check emits a `ResourceMetrics` entry (`service.name`, `service.group`, `pr
 | `http.client.duration` | Gauge (Double) | `ms` | End-to-end check duration |
 | `http.response.status_code` | Gauge (Int) | `1` | HTTP status code (or `200`/`503` for TCP/DNS) |
 | `net.dns.duration` | Gauge (Double) | `ms` | DNS lookup latency |
+| `net.tcp.duration` | Gauge (Double) | `ms` | TCP connect latency |
 | `net.tls.duration` | Gauge (Double) | `ms` | TLS handshake latency |
-| `http.ttfb.duration` | Gauge (Double) | `ms` | Time to first response byte |
+| `http.ttfb.duration` | Gauge (Double) | `ms` | Post-write server time to first response byte |
 | `tls.cert.days_remaining` | Gauge (Int) | `d` | Days until leaf X.509 certificate expires |
+
+Set `inject_traceparent: true` (top-level or per check, or `OTELPING_INJECT_TRACEPARENT=true`) when forwarding OTLP traces from OTelPing into your internal Tempo/Jaeger collector so internal `SERVER` spans link directly under the `synthetic.http.check` root span.
 
 ## Related European Platforms
 

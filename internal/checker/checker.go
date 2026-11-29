@@ -26,6 +26,7 @@ type Result struct {
 	Kind          string
 	Target        string
 	TraceID       string
+	SpanID        string
 	Passed        bool
 	StatusCode    int
 	TotalMS       float64
@@ -38,7 +39,7 @@ type Result struct {
 	CheckedAt     time.Time
 }
 
-func newW3CTraceParent() (traceID, header string) {
+func newW3CTraceContext() (traceID, spanID, header string) {
 	var raw [24]byte
 	_, _ = rand.Read(raw[:])
 	// Ensure non-zero trace and span IDs per W3C Trace Context spec
@@ -46,7 +47,11 @@ func newW3CTraceParent() (traceID, header string) {
 	raw[16] |= 0x01
 	tID := hex.EncodeToString(raw[0:16])
 	sID := hex.EncodeToString(raw[16:24])
-	return tID, "00-" + tID + "-" + sID + "-01"
+	return tID, sID, "00-" + tID + "-" + sID + "-01"
+}
+
+func shouldInjectTraceparent(c config.CheckConfig) bool {
+	return c.InjectTraceparent != nil && *c.InjectTraceparent
 }
 
 func buildTLSConfig(c config.CheckConfig, serverName string) (*tls.Config, error) {
@@ -87,13 +92,14 @@ func Run(ctx context.Context, c config.CheckConfig) Result {
 }
 
 func runHTTP(ctx context.Context, c config.CheckConfig) Result {
-	traceID, traceparent := newW3CTraceParent()
+	traceID, spanID, traceparent := newW3CTraceContext()
 	res := Result{
 		Name:         c.Name,
 		Group:        c.Group,
 		Kind:         "http",
 		Target:       c.Target,
 		TraceID:      traceID,
+		SpanID:       spanID,
 		CertDaysLeft: -1,
 		CheckedAt:    time.Now().UTC(),
 	}
@@ -114,7 +120,7 @@ func runHTTP(ctx context.Context, c config.CheckConfig) Result {
 		return res
 	}
 
-	var dnsStart, dnsDone, tcpStart, tcpDone, tlsStart, tlsDone, gotFirstByte time.Time
+	var dnsStart, dnsDone, tcpStart, tcpDone, tlsStart, tlsDone, wroteReq, gotFirstByte time.Time
 	var peerCertExpiry time.Time
 
 	tr := &http.Transport{
@@ -159,6 +165,7 @@ func runHTTP(ctx context.Context, c config.CheckConfig) Result {
 				peerCertExpiry = state.PeerCertificates[0].NotAfter
 			}
 		},
+		WroteRequest:         func(_ httptrace.WroteRequestInfo) { wroteReq = time.Now() },
 		GotFirstResponseByte: func() { gotFirstByte = time.Now() },
 	}
 
@@ -168,7 +175,9 @@ func runHTTP(ctx context.Context, c config.CheckConfig) Result {
 		return res
 	}
 	req.Header.Set("User-Agent", "OTelPing-Probe/1.0 (+https://github.com/otelping/otelping-probe)")
-	req.Header.Set("traceparent", traceparent)
+	if shouldInjectTraceparent(c) {
+		req.Header.Set("traceparent", traceparent)
+	}
 	for k, v := range c.Headers {
 		req.Header.Set(k, v)
 	}
@@ -187,7 +196,11 @@ func runHTTP(ctx context.Context, c config.CheckConfig) Result {
 		res.TLSMS = durMS(tlsDone.Sub(tlsStart))
 	}
 	if !gotFirstByte.IsZero() {
-		res.TTFBMS = durMS(gotFirstByte.Sub(start))
+		base := wroteReq
+		if base.IsZero() || gotFirstByte.Before(base) {
+			base = start
+		}
+		res.TTFBMS = durMS(gotFirstByte.Sub(base))
 	}
 	if !peerCertExpiry.IsZero() {
 		days := int(math.Floor(time.Until(peerCertExpiry).Hours() / 24.0))
@@ -226,13 +239,14 @@ func runHTTP(ctx context.Context, c config.CheckConfig) Result {
 }
 
 func runTCP(ctx context.Context, c config.CheckConfig) Result {
-	traceID, _ := newW3CTraceParent()
+	traceID, spanID, _ := newW3CTraceContext()
 	res := Result{
 		Name:         c.Name,
 		Group:        c.Group,
 		Kind:         "tcp",
 		Target:       c.Target,
 		TraceID:      traceID,
+		SpanID:       spanID,
 		CertDaysLeft: -1,
 		CheckedAt:    time.Now().UTC(),
 	}
@@ -296,13 +310,14 @@ func runTCP(ctx context.Context, c config.CheckConfig) Result {
 }
 
 func runDNS(ctx context.Context, c config.CheckConfig) Result {
-	traceID, _ := newW3CTraceParent()
+	traceID, spanID, _ := newW3CTraceContext()
 	res := Result{
 		Name:         c.Name,
 		Group:        c.Group,
 		Kind:         "dns",
 		Target:       c.Target,
 		TraceID:      traceID,
+		SpanID:       spanID,
 		CertDaysLeft: -1,
 		CheckedAt:    time.Now().UTC(),
 	}

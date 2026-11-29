@@ -12,32 +12,34 @@ import (
 )
 
 type Config struct {
-	Endpoint      string            `json:"endpoint"`
-	APIKey        string            `json:"api_key"`
-	Region        string            `json:"region"`
-	DefaultEvery  time.Duration     `json:"-"`
-	IntervalStr   string            `json:"interval,omitempty"`
-	PushBatchEvery time.Duration    `json:"-"`
-	Headers       map[string]string `json:"headers,omitempty"`
-	Checks        []CheckConfig     `json:"checks"`
+	Endpoint          string            `json:"endpoint"`
+	APIKey            string            `json:"api_key"`
+	Region            string            `json:"region"`
+	DefaultEvery      time.Duration     `json:"-"`
+	IntervalStr       string            `json:"interval,omitempty"`
+	PushBatchEvery    time.Duration     `json:"-"`
+	InjectTraceparent bool              `json:"inject_traceparent,omitempty"`
+	Headers           map[string]string `json:"headers,omitempty"`
+	Checks            []CheckConfig     `json:"checks"`
 }
 
 type CheckConfig struct {
-	Name          string            `json:"name"`
-	Group         string            `json:"group,omitempty"`
-	Kind          string            `json:"kind,omitempty"` // "http", "tcp", "dns"
-	Target        string            `json:"target"`
-	Method        string            `json:"method,omitempty"`
-	Interval      time.Duration     `json:"-"`
-	IntervalStr   string            `json:"interval,omitempty"`
-	Timeout       time.Duration     `json:"-"`
-	TimeoutStr    string            `json:"timeout,omitempty"`
-	ExpectStatus  int               `json:"expect_status,omitempty"`
-	Keyword       string            `json:"keyword,omitempty"`
-	DNSServer     string            `json:"dns_server,omitempty"`
-	TLSCAFile     string            `json:"tls_ca_file,omitempty"`
-	TLSSkipVerify bool              `json:"tls_skip_verify,omitempty"`
-	Headers       map[string]string `json:"headers,omitempty"`
+	Name              string            `json:"name"`
+	Group             string            `json:"group,omitempty"`
+	Kind              string            `json:"kind,omitempty"` // "http", "tcp", "dns"
+	Target            string            `json:"target"`
+	Method            string            `json:"method,omitempty"`
+	Interval          time.Duration     `json:"-"`
+	IntervalStr       string            `json:"interval,omitempty"`
+	Timeout           time.Duration     `json:"-"`
+	TimeoutStr        string            `json:"timeout,omitempty"`
+	ExpectStatus      int               `json:"expect_status,omitempty"`
+	Keyword           string            `json:"keyword,omitempty"`
+	DNSServer         string            `json:"dns_server,omitempty"`
+	TLSCAFile         string            `json:"tls_ca_file,omitempty"`
+	TLSSkipVerify     bool              `json:"tls_skip_verify,omitempty"`
+	InjectTraceparent *bool             `json:"inject_traceparent,omitempty"`
+	Headers           map[string]string `json:"headers,omitempty"`
 }
 
 // Load reads an optional YAML or JSON config file and overlays environment variables.
@@ -78,6 +80,13 @@ func Load(path string) (*Config, error) {
 	}
 	if v := strings.TrimSpace(os.Getenv("OTELPING_INTERVAL")); v != "" {
 		cfg.IntervalStr = v
+	}
+	if v := strings.TrimSpace(os.Getenv("OTELPING_INJECT_TRACEPARENT")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid OTELPING_INJECT_TRACEPARENT %q: %w", v, err)
+		}
+		cfg.InjectTraceparent = b
 	}
 	if cfg.IntervalStr != "" {
 		d, err := time.ParseDuration(cfg.IntervalStr)
@@ -164,6 +173,10 @@ func Load(path string) (*Config, error) {
 			c.Method = "GET"
 		} else {
 			c.Method = strings.ToUpper(strings.TrimSpace(c.Method))
+		}
+		if c.InjectTraceparent == nil {
+			def := cfg.InjectTraceparent
+			c.InjectTraceparent = &def
 		}
 	}
 	return cfg, nil
@@ -263,6 +276,12 @@ func parseSimpleYAML(raw string, cfg *Config) error {
 				cfg.Region = unquoteYAML(v)
 			case "interval":
 				cfg.IntervalStr = unquoteYAML(v)
+			case "inject_traceparent":
+				b, err := strconv.ParseBool(expandEnvRef(unquoteYAML(v)))
+				if err != nil {
+					return fmt.Errorf("line %d: invalid boolean for inject_traceparent: %q", lineNo, v)
+				}
+				cfg.InjectTraceparent = b
 			}
 			continue
 		}
@@ -362,6 +381,12 @@ func assignCheckField(c *CheckConfig, k, rawV string, subMap *string) error {
 			return fmt.Errorf("invalid boolean for tls_skip_verify: %q", v)
 		}
 		c.TLSSkipVerify = b
+	case "inject_traceparent":
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("invalid boolean for inject_traceparent: %q", v)
+		}
+		c.InjectTraceparent = &b
 	case "expect_status":
 		n, err := strconv.Atoi(v)
 		if err != nil {

@@ -50,10 +50,9 @@ func TestEndToEndCheckersYAMLConfigAndOTLPExport(t *testing.T) {
 		t.Fatalf("write CA pem: %v", err)
 	}
 
+	var gotTraceparents []string
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("traceparent") == "" {
-			t.Errorf("expected W3C traceparent header on synthetic HTTP request")
-		}
+		gotTraceparents = append(gotTraceparents, r.Header.Get("traceparent"))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"healthy","db":"connected"}`))
 	}))
@@ -119,6 +118,13 @@ checks:
     target: "` + srv.URL + `/healthz"
     keyword: "healthy"
     tls_ca_file: "` + caPath + `"
+  - name: "Internal Traced API"
+    group: "Core-Services"
+    kind: "http"
+    target: "` + srv.URL + `/healthz"
+    keyword: "healthy"
+    inject_traceparent: true
+    tls_ca_file: "` + caPath + `"
   - name: "Internal Postgres Primary"
     group: "Core-Services"
     kind: "tcp"
@@ -132,7 +138,7 @@ checks:
 	if err != nil {
 		t.Fatalf("config.Load failed: %v", err)
 	}
-	if cfg.APIKey != "otp_live_test_secret_123" || len(cfg.Checks) != 2 {
+	if cfg.APIKey != "otp_live_test_secret_123" || len(cfg.Checks) != 3 {
 		t.Fatalf("unexpected parsed config: %+v", cfg)
 	}
 
@@ -142,10 +148,20 @@ checks:
 		if !r.Passed {
 			t.Fatalf("expected check %q to pass, got err=%q status=%d", c.Name, r.ErrorMessage, r.StatusCode)
 		}
+		if len(r.TraceID) != 32 || len(r.SpanID) != 16 {
+			t.Fatalf("expected 32-hex TraceID and 16-hex SpanID on %q, got trace=%q span=%q", c.Name, r.TraceID, r.SpanID)
+		}
 		results = append(results, r)
 	}
 	if results[0].CertDaysLeft < 43 || results[0].CertDaysLeft > 45 {
 		t.Fatalf("expected ~44 TLS cert days remaining, got %d", results[0].CertDaysLeft)
+	}
+	if len(gotTraceparents) != 2 || gotTraceparents[0] != "" {
+		t.Fatalf("expected default inject_traceparent=false to omit traceparent on check #1, got %q", gotTraceparents)
+	}
+	wantTP := "00-" + results[1].TraceID + "-" + results[1].SpanID + "-01"
+	if gotTraceparents[1] != wantTP {
+		t.Fatalf("expected opt-in traceparent %q, got %q", wantTP, gotTraceparents[1])
 	}
 
 	exp := otlp.NewExporter(cfg.Endpoint, cfg.APIKey, cfg.Region, cfg.Headers)
@@ -160,7 +176,7 @@ checks:
 		t.Fatalf("invalid OTLP JSON payload: %v", err)
 	}
 	bodyStr := string(gotBody)
-	for _, want := range []string{"Internal Billing API", "Internal Postgres Primary", "Core-Services", "k8s-eu-west-internal", "tls.cert.days_remaining", "check.passed"} {
+	for _, want := range []string{"Internal Billing API", "Internal Postgres Primary", "Core-Services", "k8s-eu-west-internal", "tls.cert.days_remaining", "check.passed", "span.id", "net.tcp.duration"} {
 		if !strings.Contains(bodyStr, want) {
 			t.Fatalf("expected %q in exported OTLP JSON: %s", want, bodyStr)
 		}

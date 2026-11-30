@@ -8,6 +8,7 @@ Built for **[OTelPing](https://otelping.eu)** (10-second European multi-cloud up
 
 - **Zero inbound firewall ports**: Connects strictly outbound over HTTPS (`443`) to `https://app.otelping.eu/v1/metrics` (or your own OTLP collector).
 - **Zero third-party Go dependencies**: Pure Go standard library (`CGO_ENABLED=0`), auditable in minutes, ~6 MB static binary, distroless non-root container (`< 25 MiB` RAM).
+- **Built-in confirmation retries**: Re-checks failed targets before reporting an outage (default `retries: 2`, `retry_delay: "3s"`, configurable top-level, per check, or via `OTELPING_RETRIES` and `OTELPING_RETRY_DELAY`; set `0` to disable).
 - **Private PKI & Service Groups**: Supports custom internal root CAs (`tls_ca_file` for HashiCorp Vault / Active Directory / step-ca), W3C `traceparent` headers, sub-millisecond DNS/TCP/TLS/TTFB timings, TLS expiry day tracking, and OTelPing Service Groups.
 
 ## Quickstart (Zero Config File)
@@ -37,6 +38,8 @@ endpoint: "https://app.otelping.eu"
 api_key: "${OTELPING_API_KEY}"
 region: "eu-corp-vlan-01"
 interval: "10s"
+retries: 2
+retry_delay: "3s"
 
 checks:
   - name: "Internal Payments API"

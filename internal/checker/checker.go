@@ -36,6 +36,7 @@ type Result struct {
 	TTFBMS        float64
 	CertDaysLeft  int
 	ErrorMessage  string
+	Attempts      int
 	CheckedAt     time.Time
 }
 
@@ -78,6 +79,35 @@ func buildTLSConfig(c config.CheckConfig, serverName string) (*tls.Config, error
 }
 
 func Run(ctx context.Context, c config.CheckConfig) Result {
+	maxRetries := c.EffectiveRetries
+	if maxRetries < 0 {
+		maxRetries = 0
+	}
+	delay := c.RetryDelay
+	if delay <= 0 {
+		delay = 3 * time.Second
+	}
+
+	var res Result
+	for attempt := 1; attempt <= maxRetries+1; attempt++ {
+		res = runSingleAttempt(ctx, c)
+		res.Attempts = attempt
+		if res.Passed || attempt > maxRetries {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return res
+		case <-time.After(delay):
+		}
+	}
+	if !res.Passed && res.Attempts > 1 && res.ErrorMessage != "" {
+		res.ErrorMessage = fmt.Sprintf("%s (confirmed after %d attempts)", res.ErrorMessage, res.Attempts)
+	}
+	return res
+}
+
+func runSingleAttempt(ctx context.Context, c config.CheckConfig) Result {
 	cctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
 

@@ -16,7 +16,7 @@ import (
 	"github.com/otelping/otelping-probe/internal/otlp"
 )
 
-var version = "1.0.0"
+var version = "1.1.0"
 
 func main() {
 	var (
@@ -48,7 +48,7 @@ func main() {
 		os.Exit(executeOnce(ctx, cfg, exporter, *dryRun))
 	}
 
-	log.Printf("[otelping-probe] v%s started (region=%s, checks=%d, endpoint=%s)", version, cfg.Region, len(cfg.Checks), cfg.Endpoint)
+	log.Printf("[otelping-probe] v%s started (region=%s, checks=%d, retries=%d, retry_delay=%s, endpoint=%s)", version, cfg.Region, len(cfg.Checks), cfg.DefaultRetries, cfg.DefaultRetryDelay, cfg.Endpoint)
 
 	resultsCh := make(chan checker.Result, len(cfg.Checks)*4+16)
 	var wg sync.WaitGroup
@@ -67,7 +67,11 @@ func main() {
 			runAndQueue := func() {
 				res := checker.Run(ctx, c)
 				if res.Passed {
-					log.Printf("[OK]   %-28s %d  %6.1fms", res.Name, res.StatusCode, res.TotalMS)
+					if res.Attempts > 1 {
+						log.Printf("[OK]   %-28s %d  %6.1fms  (recovered on attempt %d/%d)", res.Name, res.StatusCode, res.TotalMS, res.Attempts, c.EffectiveRetries+1)
+					} else {
+						log.Printf("[OK]   %-28s %d  %6.1fms", res.Name, res.StatusCode, res.TotalMS)
+					}
 				} else {
 					log.Printf("[FAIL] %-28s %d  %6.1fms  (%s)", res.Name, res.StatusCode, res.TotalMS, res.ErrorMessage)
 				}

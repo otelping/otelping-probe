@@ -17,6 +17,10 @@ type Config struct {
 	Region            string            `json:"region"`
 	DefaultEvery      time.Duration     `json:"-"`
 	IntervalStr       string            `json:"interval,omitempty"`
+	DefaultRetries    int               `json:"-"`
+	Retries           *int              `json:"retries,omitempty"`
+	DefaultRetryDelay time.Duration     `json:"-"`
+	RetryDelayStr     string            `json:"retry_delay,omitempty"`
 	PushBatchEvery    time.Duration     `json:"-"`
 	InjectTraceparent bool              `json:"inject_traceparent,omitempty"`
 	Headers           map[string]string `json:"headers,omitempty"`
@@ -33,6 +37,10 @@ type CheckConfig struct {
 	IntervalStr       string            `json:"interval,omitempty"`
 	Timeout           time.Duration     `json:"-"`
 	TimeoutStr        string            `json:"timeout,omitempty"`
+	Retries           *int              `json:"retries,omitempty"`
+	EffectiveRetries  int               `json:"-"`
+	RetryDelay        time.Duration     `json:"-"`
+	RetryDelayStr     string            `json:"retry_delay,omitempty"`
 	ExpectStatus      int               `json:"expect_status,omitempty"`
 	Keyword           string            `json:"keyword,omitempty"`
 	DNSServer         string            `json:"dns_server,omitempty"`
@@ -45,11 +53,13 @@ type CheckConfig struct {
 // Load reads an optional YAML or JSON config file and overlays environment variables.
 func Load(path string) (*Config, error) {
 	cfg := &Config{
-		Endpoint:       "https://app.otelping.eu",
-		Region:         defaultHostnameRegion(),
-		DefaultEvery:   10 * time.Second,
-		PushBatchEvery: 10 * time.Second,
-		Headers:        make(map[string]string),
+		Endpoint:          "https://app.otelping.eu",
+		Region:            defaultHostnameRegion(),
+		DefaultEvery:      10 * time.Second,
+		DefaultRetries:    2,
+		DefaultRetryDelay: 3 * time.Second,
+		PushBatchEvery:    10 * time.Second,
+		Headers:           make(map[string]string),
 	}
 
 	if strings.TrimSpace(path) != "" {
@@ -81,6 +91,16 @@ func Load(path string) (*Config, error) {
 	if v := strings.TrimSpace(os.Getenv("OTELPING_INTERVAL")); v != "" {
 		cfg.IntervalStr = v
 	}
+	if v := strings.TrimSpace(os.Getenv("OTELPING_RETRIES")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid OTELPING_RETRIES %q: %w", v, err)
+		}
+		cfg.Retries = &n
+	}
+	if v := strings.TrimSpace(os.Getenv("OTELPING_RETRY_DELAY")); v != "" {
+		cfg.RetryDelayStr = v
+	}
 	if v := strings.TrimSpace(os.Getenv("OTELPING_INJECT_TRACEPARENT")); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -97,6 +117,16 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.DefaultEvery < 5*time.Second {
 		cfg.DefaultEvery = 5 * time.Second
+	}
+	if cfg.Retries != nil {
+		cfg.DefaultRetries = clampRetries(*cfg.Retries)
+	}
+	if cfg.RetryDelayStr != "" {
+		d, err := time.ParseDuration(cfg.RetryDelayStr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid retry_delay %q: %w", cfg.RetryDelayStr, err)
+		}
+		cfg.DefaultRetryDelay = clampRetryDelay(d)
 	}
 
 	// Zero-file quickstart via OTELPING_TARGETS="Internal-API=https://10.0.1.15:8443/healthz,Postgres=tcp://10.0.1.20:5432"
@@ -169,6 +199,20 @@ func Load(path string) (*Config, error) {
 		if c.Timeout <= 0 {
 			c.Timeout = 8 * time.Second
 		}
+		if c.Retries != nil {
+			c.EffectiveRetries = clampRetries(*c.Retries)
+		} else {
+			c.EffectiveRetries = cfg.DefaultRetries
+		}
+		if c.RetryDelayStr != "" {
+			d, err := time.ParseDuration(c.RetryDelayStr)
+			if err != nil {
+				return nil, fmt.Errorf("check %q invalid retry_delay %q: %w", c.Name, c.RetryDelayStr, err)
+			}
+			c.RetryDelay = clampRetryDelay(d)
+		} else {
+			c.RetryDelay = cfg.DefaultRetryDelay
+		}
 		if c.Method == "" {
 			c.Method = "GET"
 		} else {
@@ -180,6 +224,26 @@ func Load(path string) (*Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+func clampRetries(n int) int {
+	if n < 0 {
+		return 0
+	}
+	if n > 5 {
+		return 5
+	}
+	return n
+}
+
+func clampRetryDelay(d time.Duration) time.Duration {
+	if d < 100*time.Millisecond {
+		return 100 * time.Millisecond
+	}
+	if d > 30*time.Second {
+		return 30 * time.Second
+	}
+	return d
 }
 
 func defaultHostnameRegion() string {
@@ -276,6 +340,14 @@ func parseSimpleYAML(raw string, cfg *Config) error {
 				cfg.Region = unquoteYAML(v)
 			case "interval":
 				cfg.IntervalStr = unquoteYAML(v)
+			case "retries":
+				n, err := strconv.Atoi(expandEnvRef(unquoteYAML(v)))
+				if err != nil {
+					return fmt.Errorf("line %d: invalid integer for retries: %q", lineNo, v)
+				}
+				cfg.Retries = &n
+			case "retry_delay":
+				cfg.RetryDelayStr = expandEnvRef(unquoteYAML(v))
 			case "inject_traceparent":
 				b, err := strconv.ParseBool(expandEnvRef(unquoteYAML(v)))
 				if err != nil {
@@ -369,6 +441,14 @@ func assignCheckField(c *CheckConfig, k, rawV string, subMap *string) error {
 		c.IntervalStr = v
 	case "timeout":
 		c.TimeoutStr = v
+	case "retries":
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("invalid integer for retries: %q", v)
+		}
+		c.Retries = &n
+	case "retry_delay":
+		c.RetryDelayStr = v
 	case "keyword":
 		c.Keyword = v
 	case "dns_server":

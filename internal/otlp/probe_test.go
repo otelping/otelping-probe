@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -226,4 +227,83 @@ func base64EncodeStd(src []byte) string {
 		}
 	}
 	return out.String()
+}
+
+func TestCheckConfirmationRetries(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Flaky server fails first 2 attempts (503) and succeeds on attempt 3 (200)
+	var flakyHits atomic.Int32
+	flakySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := flakyHits.Add(1)
+		if n <= 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer flakySrv.Close()
+
+	// 2. Hard-down server always returns 502
+	var downHits atomic.Int32
+	downSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		downHits.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer downSrv.Close()
+
+	yamlFile := filepath.Join(t.TempDir(), "retries.yaml")
+	yamlContent := `endpoint: "https://app.otelping.eu"
+api_key: "otp_live_test"
+region: "test-lan"
+retry_delay: "100ms"
+
+checks:
+  - name: "Flaky IoT"
+    kind: "http"
+    target: "` + flakySrv.URL + `"
+  - name: "Hard Down"
+    kind: "http"
+    target: "` + downSrv.URL + `"
+  - name: "No Retry Check"
+    kind: "http"
+    target: "` + downSrv.URL + `"
+    retries: 0
+`
+	if err := os.WriteFile(yamlFile, []byte(yamlContent), 0o600); err != nil {
+		t.Fatalf("write yaml: %v", err)
+	}
+	cfg, err := config.Load(yamlFile)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if cfg.DefaultRetries != 2 {
+		t.Fatalf("expected DefaultRetries=2, got %d", cfg.DefaultRetries)
+	}
+	if cfg.Checks[0].EffectiveRetries != 2 || cfg.Checks[2].EffectiveRetries != 0 {
+		t.Fatalf("unexpected per-check retries: %+v / %+v", cfg.Checks[0].EffectiveRetries, cfg.Checks[2].EffectiveRetries)
+	}
+
+	// Flaky check should recover on attempt 3 with Passed=true
+	rFlaky := checker.Run(ctx, cfg.Checks[0])
+	if !rFlaky.Passed || rFlaky.Attempts != 3 || flakyHits.Load() != 3 {
+		t.Fatalf("expected flaky check to pass on attempt 3, got passed=%t attempts=%d hits=%d err=%q",
+			rFlaky.Passed, rFlaky.Attempts, flakyHits.Load(), rFlaky.ErrorMessage)
+	}
+
+	// Hard-down check should fail after 3 attempts with confirmation message
+	rDown := checker.Run(ctx, cfg.Checks[1])
+	if rDown.Passed || rDown.Attempts != 3 || !strings.Contains(rDown.ErrorMessage, "confirmed after 3 attempts") {
+		t.Fatalf("expected hard-down check to fail after 3 attempts, got passed=%t attempts=%d err=%q",
+			rDown.Passed, rDown.Attempts, rDown.ErrorMessage)
+	}
+
+	// retries: 0 check should stop after 1 attempt
+	before := downHits.Load()
+	rNoRetry := checker.Run(ctx, cfg.Checks[2])
+	if rNoRetry.Passed || rNoRetry.Attempts != 1 || downHits.Load()-before != 1 {
+		t.Fatalf("expected retries=0 to run exactly 1 attempt, got passed=%t attempts=%d deltaHits=%d",
+			rNoRetry.Passed, rNoRetry.Attempts, downHits.Load()-before)
+	}
 }
